@@ -13,13 +13,28 @@ from seleniumwire import webdriver as webdriver_wire
 from seleniumwire.thirdparty.mitmproxy.net.http import encoding
 from selenium import webdriver
 from selenium.webdriver.firefox.service import Service
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import WebDriverWait as SeleniumWebDriverWait
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.common import exceptions
 from selenium.common.exceptions import TimeoutException, StaleElementReferenceException, \
-    NoSuchElementException, ElementClickInterceptedException, ElementNotInteractableException
+    NoSuchElementException, ElementClickInterceptedException, ElementNotInteractableException, \
+    UnexpectedAlertPresentException
 import pyotp
+
+class WebDriverWait(SeleniumWebDriverWait):
+    '''
+    WebDriverWait that keeps polling while a native browser dialog is open.
+    The webdriver is started with unhandledPromptBehavior set to "ignore", so
+    dialogs such as the security key PIN prompt are left to the user. While
+    such a dialog is open every WebDriver command raises
+    UnexpectedAlertPresentException, which is treated as "not there yet".
+    '''
+    def __init__(self, driver, timeout, poll_frequency=0.5, ignored_exceptions=None):
+        ignored = [UnexpectedAlertPresentException]
+        if ignored_exceptions:
+            ignored.extend(ignored_exceptions)
+        super().__init__(driver, timeout, poll_frequency=poll_frequency, ignored_exceptions=ignored)
 
 # Decorator for selenium functions
 def selenium_wrap(func):
@@ -104,14 +119,20 @@ class SeleniumAuthentication():
             options = {'request_storage': 'memory','exclude_hosts':exclude_hosts}
             if self.redir_has_custom_scheme():
                 intercept = True
-        if intercept and self.headless:
-            firefox_options=FirefoxOptions()
-            firefox_options.add_argument("-headless")
-            driver = webdriver_wire.Firefox(service=service,  options=firefox_options, seleniumwire_options=options)
-        elif intercept:
-            driver = webdriver_wire.Firefox(service=service,  seleniumwire_options=options)
+        firefox_options = FirefoxOptions()
+        # Leave native browser dialogs, such as the security key PIN prompt during
+        # passkey sign in, to the user instead of having WebDriver dismiss them
+        firefox_options.unhandled_prompt_behavior = 'ignore'
+        if intercept:
+            if self.headless:
+                firefox_options.add_argument("-headless")
+            # selenium-wire intercepts TLS and makes Firefox accept its certificate.
+            # Firefox refuses WebAuthn on pages loaded with a certificate override
+            # unless this pref is set, which breaks passkey / security key sign in
+            firefox_options.set_preference('security.webauthn.allow_with_certificate_override', True)
+            driver = webdriver_wire.Firefox(service=service, options=firefox_options, seleniumwire_options=options)
         else:
-            driver = webdriver.Firefox(service=service)
+            driver = webdriver.Firefox(service=service, options=firefox_options)
         return driver
 
     @staticmethod
