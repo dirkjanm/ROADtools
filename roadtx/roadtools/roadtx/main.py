@@ -2214,7 +2214,8 @@ def main():
             redirect_url = args.redirect_url
         else:
             redirect_url = find_redirurl_for_client(auth.client_id, interactive=False)
-        selauth = SeleniumAuthentication(auth, deviceauth, redirect_url)
+        #selauth = SeleniumAuthentication(auth, deviceauth, redirect_url)
+        selauth = SeleniumAuthentication(auth, deviceauth, redirect_url, proxy=args.proxy, proxy_type=args.proxy_type)
         if args.url:
             url = args.url
         else:
