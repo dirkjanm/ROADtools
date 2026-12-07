@@ -1537,7 +1537,7 @@ def main():
                 print('No auth data found. Ether supply an access token with --actor-token or make sure a token is present on disk in .roadtools_actortoken')
                 return
         print(f"Generating impersonation token for {args.upn} ({args.nameid}) @ {args.resource}@{args.tenant}")
-        auth.get_acs_impersonationtoken(tokenobject['accessToken'], args.upn, args.nameid)
+        auth.get_acs_impersonationtoken(tokenobject['accessToken'], args.upn, args.nameid, nii="urn:federation:MicrosoftOnline")
         auth.save_tokens(args)
     elif args.command == 'device':
         auth.set_user_agent(args.user_agent)
