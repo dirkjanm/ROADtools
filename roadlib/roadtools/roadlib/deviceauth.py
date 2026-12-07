@@ -495,8 +495,8 @@ class DeviceAuthentication():
               ],
               "DeviceType" : "MacOS",
               "JoinType" : jointype,
-              "OSVersion" : "14.5.0",
-              "TargetDomain" : "iminyour.cloud"
+              "OSVersion" : os_version,
+              "TargetDomain" : device_domain
             }
         elif device_type.lower() == 'android':
             user_agent = 'DeviceRegistrationClient'
