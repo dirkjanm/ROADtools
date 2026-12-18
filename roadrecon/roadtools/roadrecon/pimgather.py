@@ -12,11 +12,11 @@ import roadtools.roadlib.metadef.database as database
 from roadtools.roadlib.metadef.database import Base, PIMprivilegedAccess, PIMgovernanceResource, \
 PIMgovernanceAlert, PIMgovernanceRoleSetting, PIMgovernanceRoleAssignment, PIMgovernanceRoleDefinition, \
 PIMgovernanceRoleAssignmentRequest, PIMgovernanceRoleSettingV2, lnk_pim_resource, \
-lnk_pim_resource_rolealerts, \
+lnk_pim_resource_rolealerts, AZroleAssignment, AZroleEligibilityScheduleInstance, \
 User, Group, ServicePrincipal, lnk_pim_roleassignment_subjectuser, lnk_pim_roleassignment_subjectgroup, \
 lnk_pim_roleassignment_subjectserviceprincipal, lnk_pim_resource_aadgroup
 from roadtools.roadlib.auth import Authentication
-from sqlalchemy import bindparam, func, text
+from sqlalchemy import bindparam, func, text, select
 from sqlalchemy.dialects.postgresql import insert as pginsert
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime
@@ -36,7 +36,7 @@ tokencounter = 0
 tokenfilltime = time.time()
 
 MAX_GROUPS = 3000
-MAX_REQ_PER_SEC = 600.0
+MAX_REQ_PER_SEC = 60.0
 GATHER_RESOURCE = 'https://api.azrbac.mspim.azure.com'
 
 def mknext(url, prevurl):
@@ -360,9 +360,9 @@ async def run(args):
     dbsession = Session()
 
     # Clear previous data
-
-    dbsession.query(PIMprivilegedAccess).delete()
-    dbsession.query(PIMgovernanceResource).delete()
+    if not args.skip_first_phase:
+        dbsession.query(PIMprivilegedAccess).delete()
+        dbsession.query(PIMgovernanceResource).delete()
     dbsession.query(PIMgovernanceRoleDefinition).delete()
     dbsession.query(PIMgovernanceRoleAssignment).delete()
     dbsession.query(PIMgovernanceRoleAssignmentRequest).delete()
@@ -372,12 +372,12 @@ async def run(args):
 
     dumper = DataDumper('v2', engine=engine)
     # Manually add the supported PIM types
-    dbsession.add(PIMprivilegedAccess(id='aadroles'))
-    dbsession.add(PIMprivilegedAccess(id='aadgroups'))
-    dbsession.add(PIMprivilegedAccess(id='azureResources'))
+    if not args.skip_first_phase:
+        dbsession.add(PIMprivilegedAccess(id='aadroles'))
+        dbsession.add(PIMprivilegedAccess(id='aadgroups'))
+        dbsession.add(PIMprivilegedAccess(id='azureResources'))
     dbsession.commit()
     async with aiohttp.ClientSession() as ahsession:
-        print('Starting data gathering')
         dumper.ahsession = ahsession
         dumper.session = dbsession
 
@@ -396,8 +396,11 @@ async def run(args):
         # Fetch managed resources
         # for roles the only resource is the tenant
         # for groups these are the onboarded groups
-        await dumper.dump_linked_newobjects('privilegedAccess', 'resources', PIMprivilegedAccess, PIMgovernanceResource, resource_link_mapping, ignore_duplicates=True)
+        if not args.skip_first_phase:
+            print('Starting data gathering phase 1 of 3 (collecting managed resources)')
+            await dumper.dump_linked_newobjects('privilegedAccess', 'resources', PIMprivilegedAccess, PIMgovernanceResource, resource_link_mapping, ignore_duplicates=True)
         dbsession.commit()
+        print('Starting data gathering phase 2 of 3 (collecting resource settings and assignments)')
         for privaccess in dbsession.query(PIMprivilegedAccess).all():
             children = privaccess.resources
             if len(children) == 0:
@@ -406,6 +409,8 @@ async def run(args):
                 tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleDefinitions', PIMgovernanceResource, PIMgovernanceRoleDefinition, ignore_duplicates=True, parents=children))
                 tasks.append(dumper.dump_rolesettingsv2(privaccess.id, children))
                 tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleSettings', PIMgovernanceResource, PIMgovernanceRoleSetting, ignore_duplicates=False, parents=children))
+                tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignments', PIMgovernanceResource, PIMgovernanceRoleAssignment, ignore_duplicates=True, parents=children))
+                tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignmentRequests', PIMgovernanceResource, PIMgovernanceRoleAssignmentRequest, ignore_duplicates=False, parents=children))
             else:
                 if args.skip_azure:
                     continue
@@ -413,21 +418,33 @@ async def run(args):
                 tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleDefinitions', PIMgovernanceResource, PIMgovernanceRoleDefinition, ignore_duplicates=True, parents=[children[0]]))
                 tasks.append(dumper.dump_rolesettingsv2(privaccess.id, [children[0]]))
                 tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleSettings', PIMgovernanceResource, PIMgovernanceRoleSetting, ignore_duplicates=False, parents=[children[0]]))
-            tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignments', PIMgovernanceResource, PIMgovernanceRoleAssignment, ignore_duplicates=True, parents=children))
-            tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignmentRequests', PIMgovernanceResource, PIMgovernanceRoleAssignmentRequest, ignore_duplicates=False, parents=children))
             # This errors out for other resource types
             if privaccess.id == 'aadroles':
                 tasks.append(dumper.dump_linked_newobjects(f'privilegedAccess/{privaccess.id}/resources', 'alerts', PIMgovernanceResource, PIMgovernanceAlert, resource_link_mapping, ignore_duplicates=False, parents=children))
-
+        print('Starting data gathering phase 3 of 3 (enumerating Azure resources and mapping assignments)')
         await asyncio.gather(*tasks)
         tasks = []
-
+        process = []
         for privaccess in dbsession.query(PIMprivilegedAccess).all():
-            if privaccess.id == 'azureResources' and args.skip_azure:
-                continue
-            children = privaccess.resources
-            for child in privaccess.resources:
-                tasks.append(dumper.dump_roleassignment_expansion(f'privilegedAccess/{privaccess.id}/resources/{child.id}/roleAssignments', PIMgovernanceRoleAssignment, subject_mapping))
+            if privaccess.id == 'azureResources':
+                if args.skip_azure:
+                    continue
+                for child in privaccess.resources:
+                    ra = dbsession.execute(select(AZroleAssignment).where(AZroleAssignment.scope == child.externalId)).all()
+                    era = dbsession.execute(select(AZroleEligibilityScheduleInstance).where(AZroleEligibilityScheduleInstance.scope == child.externalId)).all()
+                    if len(ra) > 0 or len(era) > 0:
+                        process.append(child)
+                print(f'Processing {len(process)} Azure resources in parallel')
+                tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignments', PIMgovernanceResource, PIMgovernanceRoleAssignment, ignore_duplicates=True, parents=process))
+                tasks.append(dumper.dump_linked_objects(f'privilegedAccess/{privaccess.id}/resources', 'roleAssignmentRequests', PIMgovernanceResource, PIMgovernanceRoleAssignmentRequest, ignore_duplicates=False, parents=process))
+                await asyncio.gather(*tasks)
+                dbsession.commit()
+                tasks = []
+                for child in process:
+                    tasks.append(dumper.dump_roleassignment_expansion(f'privilegedAccess/{privaccess.id}/resources/{child.id}/roleAssignments', PIMgovernanceRoleAssignment, subject_mapping))
+            else:
+                for child in privaccess.resources:
+                    tasks.append(dumper.dump_roleassignment_expansion(f'privilegedAccess/{privaccess.id}/resources/{child.id}/roleAssignments', PIMgovernanceRoleAssignment, subject_mapping))
 
         await asyncio.gather(*tasks)
 
@@ -469,6 +486,9 @@ def getargs(gather_parser):
     gather_parser.add_argument('--skip-azure',
                                action='store_true',
                                help='Skip Azure PIM collection since it is slooooow')
+    gather_parser.add_argument('--skip-first-phase',
+                               action='store_true',
+                               help='Skip the first phase (assumes this has been previously completed)')
     gather_parser.add_argument('-t',
                                '--tenant',
                                action='store',
