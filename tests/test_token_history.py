@@ -63,3 +63,15 @@ def test_save_tokens_stdout_does_not_record_history(tmp_path):
 
     assert json.loads(tokenfile.read_text()) == {"refreshToken": "first"}
     assert not historyfile.exists()
+
+
+def test_save_tokens_skips_history_for_invalid_existing_tokenfile(tmp_path):
+    tokenfile = tmp_path / ".roadtools_auth"
+    historyfile = tmp_path / ".roadtools_history"
+    tokenfile.write_text("not-json")
+    auth = Authentication()
+
+    save_tokens(auth, tokenfile, {"refreshToken": "new"})
+
+    assert json.loads(tokenfile.read_text()) == {"refreshToken": "new"}
+    assert not historyfile.exists()
