@@ -6,6 +6,7 @@ dist/
 pocs/
 metadatastore/
 .roadtools_auth
+.roadtools_history
 Pipfile
 __pycache__
 *.json

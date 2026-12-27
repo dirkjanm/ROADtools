@@ -2189,6 +2189,19 @@ class Authentication():
         if args.tokens_stdout:
             sys.stdout.write(json.dumps(self.tokendata))
         else:
+            history_file = os.path.join(
+                os.path.dirname(self.outfile) or '.', '.roadtools_history'
+            )
+            try:
+                with codecs.open(self.outfile, 'r', 'utf-8') as infile:
+                    previous_tokens = json.load(infile)
+            except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+                previous_tokens = None
+            if previous_tokens is not None and previous_tokens != self.tokendata:
+                with codecs.open(history_file, 'a', 'utf-8') as history:
+                    history.write(
+                        json.dumps(previous_tokens, separators=(',', ':')) + '\n'
+                    )
             with codecs.open(self.outfile, 'w', 'utf-8') as outfile:
                 json.dump(self.tokendata, outfile)
             print('Tokens were written to {}'.format(self.outfile))
