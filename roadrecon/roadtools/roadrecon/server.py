@@ -17,7 +17,9 @@ import base64
 import zlib
 import argparse
 import json
+from functools import lru_cache
 from sqlalchemy import func, and_, or_, select, desc, asc, cast, collate
+from sqlalchemy.orm import selectinload
 import mimetypes
 
 app = Flask(__name__)
@@ -860,8 +862,23 @@ def get_oauth2permissions():
 
 @app.route("/api/roledefinitions", methods=["GET"])
 def get_allroles():
+    # Keep these caches local to the request so database updates are visible on
+    # the next load, without resolving/serializing repeated principals again.
+    resolve_principal = lru_cache(maxsize=None)(resolve_objectid)
+    resolve_scopes = lru_cache(maxsize=None)(translate_rolescopes)
+
+    @lru_cache(maxsize=None)
+    def group_members(oid):
+        group = db.session.get(Group, oid)
+        return (users_schema.dump(group.memberUsers),
+                serviceprincipals_schema.dump(group.memberServicePrincipals))
+
     allroles = []
-    for role in db.session.query(RoleDefinition).all():
+    roles = db.session.query(RoleDefinition).options(
+        selectinload(RoleDefinition.assignments),
+        selectinload(RoleDefinition.eligibleAssignments),
+    ).all()
+    for role in roles:
         roleobj = {
             'objectId': role.objectId,
             'displayName': role.displayName,
@@ -871,7 +888,7 @@ def get_allroles():
             'assignments': []
         }
         for assignment in role.assignments:
-            stypes, snames, sids = translate_rolescopes(assignment.resourceScopes)
+            stypes, snames, sids = resolve_scopes(tuple(assignment.resourceScopes))
             aobj = {
                 'type': 'assignment',
                 'scope': assignment.resourceScopes,
@@ -879,14 +896,14 @@ def get_allroles():
                 'scopeNames': snames,
                 'scopeIds': sids
             }
-            principalType, principal = resolve_objectid(assignment.principalId)
+            principalType, principal = resolve_principal(assignment.principalId)
             aobj['principal'] = principal
 
             roleobj['assignments'].append(aobj)
             if principalType == 'Group':
-                group = db.session.get(Group, assignment.principalId)
-                for member in group.memberUsers:
-                    mp = users_schema.dump([member])[0]
+                member_users, member_sps = group_members(assignment.principalId)
+                for member in member_users:
+                    mp = member.copy()
                     mp['displayName'] = f"{principal['displayName']} member: {mp['displayName']}"
                     roleobj['assignments'].append({
                         'type': 'assignment',
@@ -896,8 +913,8 @@ def get_allroles():
                         'scopeIds': sids,
                         'principal': mp
                     })
-                for member in group.memberServicePrincipals:
-                    mp = serviceprincipals_schema.dump([member])[0]
+                for member in member_sps:
+                    mp = member.copy()
                     mp['displayName'] = f"{principal['displayName']} member SP: {mp['displayName']}"
                     roleobj['assignments'].append({
                         'type': 'assignment',
@@ -909,7 +926,7 @@ def get_allroles():
                     })
 
         for assignment in role.eligibleAssignments:
-            stypes, snames, sids = translate_rolescopes(assignment.resourceScopes)
+            stypes, snames, sids = resolve_scopes(tuple(assignment.resourceScopes))
             aobj = {
                 'type': 'eligible',
                 'scope': assignment.resourceScopes,
@@ -917,13 +934,13 @@ def get_allroles():
                 'scopeNames': snames,
                 'scopeIds': sids
             }
-            principalType, principal = resolve_objectid(assignment.principalId)
+            principalType, principal = resolve_principal(assignment.principalId)
             aobj['principal'] = principal
             roleobj['assignments'].append(aobj)
             if principalType == 'Group':
-                group = db.session.get(Group, assignment.principalId)
-                for member in group.memberUsers:
-                    mp = users_schema.dump([member])[0]
+                member_users, member_sps = group_members(assignment.principalId)
+                for member in member_users:
+                    mp = member.copy()
                     mp['displayName'] = f"{principal['displayName']} member: {mp['displayName']}"
                     roleobj['assignments'].append({
                         'type': 'eligible',
@@ -934,8 +951,8 @@ def get_allroles():
                         'principal': mp
                     })
                 # SPs with eligible assignments probably don't make sense but who knows
-                for member in group.memberServicePrincipals:
-                    mp = serviceprincipals_schema.dump([member])[0]
+                for member in member_sps:
+                    mp = member.copy()
                     mp['displayName'] = f"{principal['displayName']} member SP: {mp['displayName']}"
                     roleobj['assignments'].append({
                         'type': 'eligible',
